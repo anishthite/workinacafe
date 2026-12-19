@@ -6,13 +6,13 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // Inline scripts (the theme one, for example) break when esbuild adds its name helper.
   "keep_names": false,
+  "observability": { "enabled": true },
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "workinacafe",
-      // Replace with the id that "wrangler d1 create workinacafe" prints.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "090e5ac1-0510-4664-a1a5-3117be117ae4",
       "migrations_dir": "migrations"
     }
   ]

@@ -4,10 +4,10 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "opennextjs-cloudflare build",
     "lint": "eslint",
-    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
-    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+    "preview": "npm run build && opennextjs-cloudflare preview",
+    "deploy": "npm run build && opennextjs-cloudflare deploy",
     "db:local": "wrangler d1 migrations apply workinacafe --local",
     "db:remote": "wrangler d1 migrations apply workinacafe --remote",
     "data": "TZ=America/Los_Angeles node scripts/data/build-cafes.mjs"

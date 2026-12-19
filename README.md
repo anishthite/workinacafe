@@ -30,15 +30,14 @@ npm run dev
 
 ## Deploy to Cloudflare
 
+Merging to `main` builds and deploys the site. Apply new migrations first:
+
 ```bash
 npx wrangler login
-npx wrangler d1 create workinacafe        # paste the id into wrangler.jsonc
 npm run db:remote
-npm run deploy
-npx wrangler secret put ADMIN_TOKEN       # use a long random value
 ```
 
-Check that `name` in `wrangler.jsonc` matches the existing Worker before the first deploy.
+The `/admin` password is the Worker's `ADMIN_TOKEN` secret. Change it with `npx wrangler secret put ADMIN_TOKEN`.
 
 ## How visitor data is handled
 
