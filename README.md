@@ -1,31 +1,49 @@
 # workina.cafe
 
-A hand-drawn community map for finding cafés that are actually good to work from.
+San Francisco cafés on one map, with opening hours, Wi-Fi, outlets and what they're like to work from.
 
-![workina.cafe desktop preview](docs/v1-desktop.png)
+![workina.cafe on desktop](docs/desktop.png)
 
-## V1 features
+## What's here
 
-- Responsive map and result list built with [mapcn](https://mapcn.dev) and MapLibre
-- Excalidraw-inspired interface using the official Virgil font, rough borders, and hachure states
-- Café search and filters for hours, Wi-Fi, outlets, noise, calls, and outdoor seating
-- Linked card and marker hover/selection states
-- Work-focused café details with freshness and community confirmation signals
-- Four-step add-a-café flow that publishes a demo contribution into the current browser session
-- Desktop sidebar and mobile bottom-sheet layouts
-- Keyboard, reduced-motion, and accessible-label support
-- Hand-drawn social preview card for Open Graph, Twitter/X, iMessage, Slack, and other link unfurls
+- About 815 real cafés, checked against the city's inspection and business records. See [docs/data.md](docs/data.md).
+- 55 of them with notes from published guides, each credited and linked
+- Open now, good for work, Wi-Fi, outlets, quiet, open past 8 and outdoor filters, plus neighborhoods and search
+- A page for every café, with its own link, title and search data
+- "I've worked here" checks, reports and new cafés, saved in Cloudflare D1
+- `/admin`, where new cafés, notes and reports wait for approval
 
-Café records and community actions are demo data in V1. User accounts, saved places, persistence, geocoding, and moderation are intentionally deferred.
+Every café gets its own storefront drawing (`src/components/storefront.tsx`). The windows light up when it's open, a parasol means outdoor seats, and a laptop in the window means people recommend it for work.
 
 ## Run locally
 
+Needs Node 22 or newer.
+
 ```bash
 npm install
+npm run db:local                          # creates the local database
+echo "ADMIN_TOKEN=anything" > .dev.vars   # unlocks /admin
 npm run dev
 ```
 
-Open the local URL printed by Next.js.
+`npm run preview` runs the real Worker build instead.
+
+## Deploy to Cloudflare
+
+```bash
+npx wrangler login
+npx wrangler d1 create workinacafe        # paste the id into wrangler.jsonc
+npm run db:remote
+npm run deploy
+npx wrangler secret put ADMIN_TOKEN       # use a long random value
+```
+
+Check that `name` in `wrangler.jsonc` matches the existing Worker before the first deploy.
+
+## How visitor data is handled
+
+- Answers to the fixed questions show at once. Free text and new cafés wait for approval.
+- Addresses are never stored. Each visitor gets a salted hash that changes daily, used only for daily limits.
 
 ## Validate
 
@@ -37,26 +55,6 @@ npm run build
 
 ## Stack
 
-- Next.js 16 and React 19
-- TypeScript and Tailwind CSS 4
-- mapcn and MapLibre GL
-- OpenFreeMap basemap with OpenStreetMap data
-- shadcn/ui primitives and Lucide icons
-
-## Product artifacts
-
-- [Product and UI plan](docs/cafe-work-map-plan.md)
-- [Editable Excalidraw UX concept](docs/cafe-work-map-ux.excalidraw)
-- [Rendered UX concept](docs/cafe-work-map-ux.png)
-
-## Social preview
-
-Link previews (Open Graph, Twitter/X, iMessage, Slack, LinkedIn, Discord) use a generated 1200×630 card rendered with `next/og` in the Virgil hand-drawn font.
+Next.js 16, React 19, Tailwind CSS 4, [shadcn/ui](https://ui.shadcn.com) on Base UI, [mapcn](https://mapcn.dev) with MapLibre GL, OpenFreeMap tiles recolored in `src/components/cafe-map.tsx`, OpenNext on Cloudflare Workers with D1. Type is Young Serif (SIL Open Font License, see `assets/LICENSE-YoungSerif.txt`) and Figtree.
 
 ![workina.cafe social preview](docs/social-preview.png)
-
-- Renderer: `src/lib/og-image.tsx`
-- Routes: `src/app/opengraph-image.tsx` and `src/app/twitter-image.tsx` (statically prerendered)
-- Metadata wiring lives in `src/app/layout.tsx`. Set `NEXT_PUBLIC_SITE_URL` in production so the absolute image URLs resolve correctly.
-
-The Virgil font is licensed under SIL Open Font License 1.1. Its license is included at `public/fonts/LICENSE-Virgil.md` (and `assets/LICENSE-Virgil.md` alongside the OG render font).
