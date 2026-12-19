@@ -1,910 +1,506 @@
 "use client";
 
-import {
-  ArrowLeft,
-  BadgeCheck,
-  Camera,
-  Check,
-  ChevronDown,
-  Clock3,
-  Coffee,
-  ExternalLink,
-  Flag,
-  Info,
-  Focus,
-  LocateFixed,
-  MapPin,
-  Navigation,
-  Phone,
-  PlugZap,
-  Plus,
-  Search,
-  Share2,
-  SlidersHorizontal,
-  Sparkles,
-  Trees,
-  UserRound,
-  Users,
-  Video,
-  Volume2,
-  Wifi,
-  X,
-  Zap,
-  type LucideIcon,
-} from "lucide-react";
-import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Plus, Search, X } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { AddCafeDialog } from "@/components/add-cafe-dialog";
-import { CafeSketch } from "@/components/cafe-sketch";
-import {
-  MonetizationDialog,
-  type MonetizationOffer,
-} from "@/components/monetization-dialog";
-import {
-  Map,
-  MapControls,
-  MapMarker,
-  MapPopup,
-  MarkerContent,
-  MarkerTooltip,
-} from "@/components/ui/map";
-import {
-  CAFES,
-  FILTERS,
-  cafeMatchesFilters,
-  type Cafe,
-  type FilterId,
-} from "@/data/cafes";
-import {
-  CAFE_SORT_OPTIONS,
-  sortCafes,
-  type CafeSortId,
-} from "@/lib/cafe-sort";
+import { CafeCard } from "@/components/cafe-card";
+import { CafeDetail } from "@/components/cafe-detail";
+import { CafeMap, SF_CENTER, type Bounds } from "@/components/cafe-map";
+import { Storefront } from "@/components/storefront";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Toggle } from "@/components/ui/toggle";
+import { CAFES, FILTERS, QUESTIONS, miles, workScore, type Cafe, type Community, type FilterId } from "@/lib/cafes";
+import { closesToday, openState, useNow, type Now } from "@/lib/hours";
 
-const MAP_CENTER: [number, number] = [-122.4216, 37.7708];
-const CAFE_QUERY_PARAM = "cafe";
-const BUILT_IN_CAFE_IDS = new Set(CAFES.map((cafe) => cafe.id));
-const MAP_STYLES = {
-  light: "https://tiles.openfreemap.org/styles/positron",
-  dark: "https://tiles.openfreemap.org/styles/positron",
-};
+const PAGE = 30;
+const CENTER = { lng: SF_CENTER[0], lat: SF_CENTER[1] };
+const NO_COMMUNITY: Community = { cafes: [], closed: [], checks: {} };
+// Mobile sheet heights, as a share of the screen.
+const SHEET_STOPS = [28, 55, 86];
 
-type ConfirmationFieldId = "wifi" | "outlets" | "noise" | "laptopPolicy";
-
-type SessionConfirmation = {
-  fields: ConfirmationFieldId[];
-};
-
-const CONFIRMATION_LABELS: Record<ConfirmationFieldId, string> = {
-  wifi: "Wi-Fi",
-  outlets: "Outlets",
-  noise: "Quietness",
-  laptopPolicy: "Laptop policy",
-};
-type WorkModeId = "deep-focus" | "video-calls" | "power-session" | "outside";
-
-type WorkMode = {
-  id: WorkModeId;
-  label: string;
-  description: string;
-  icon: LucideIcon;
-  filters: readonly FilterId[];
-};
-
-const WORK_MODES: readonly WorkMode[] = [
-  {
-    id: "deep-focus",
-    label: "Deep focus",
-    description: "Quiet + strong Wi-Fi",
-    icon: Focus,
-    filters: ["open", "wifi", "quiet"],
-  },
-  {
-    id: "video-calls",
-    label: "Video calls",
-    description: "Strong Wi-Fi + calls OK",
-    icon: Video,
-    filters: ["open", "wifi", "calls"],
-  },
-  {
-    id: "power-session",
-    label: "Power session",
-    description: "Strong Wi-Fi + outlets",
-    icon: Zap,
-    filters: ["open", "wifi", "outlets"],
-  },
-  {
-    id: "outside",
-    label: "Outside",
-    description: "Open now + outdoor seats",
-    icon: Trees,
-    filters: ["open", "outdoor"],
-  },
+const SORTS = [
+  { value: "work", label: "Best for work" },
+  { value: "near", label: "Nearest" },
+  { value: "late", label: "Open latest" },
 ];
+const EVERYWHERE = "All neighborhoods";
 
-function cafeHref(pathname: string, search: string, cafeId: string | null) {
-  const params = new URLSearchParams(search);
+const fold = (text: string) => text.normalize("NFKD").replace(/\p{Diacritic}/gu, "").replace(/’/g, "'").toLowerCase();
 
-  if (cafeId) params.set(CAFE_QUERY_PARAM, cafeId);
-  else params.delete(CAFE_QUERY_PARAM);
-
-  const query = params.toString();
-  return query ? `${pathname}?${query}` : pathname;
-}
-
-async function copyToClipboard(value: string) {
-  try {
-    await navigator.clipboard.writeText(value);
-    return true;
-  } catch {
-    const textarea = document.createElement("textarea");
-    const previouslyFocused = document.activeElement;
-
-    textarea.value = value;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
-    textarea.select();
-
-    try {
-      const copied = document.execCommand("copy");
-      textarea.remove();
-      if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
-      return copied;
-    } catch {
-      textarea.remove();
-      if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
-      return false;
-    }
+function matches(cafe: Cafe, filter: FilterId, now: Now | null) {
+  switch (filter) {
+    case "open":
+      return openState(cafe.week, now)?.open === true;
+    case "work":
+      return cafe.laptops !== "no" && (cafe.work || cafe.laptops === "welcome");
+    case "wifi":
+      return cafe.wifi === "works" || cafe.wifi === "fast";
+    case "outlets":
+      return cafe.outlets === "few" || cafe.outlets === "many";
+    case "quiet":
+      return cafe.noise === "quiet";
+    case "outdoor":
+      return cafe.outdoor === true;
+    case "late":
+      return closesToday(cafe.week, now) > 20 * 60;
   }
 }
 
-function CafeQuerySync({ onChange }: { onChange: (cafeId: string | null) => void }) {
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const search = searchParams.toString();
-  const cafeId = searchParams.get(CAFE_QUERY_PARAM);
-
-  useEffect(() => {
-    if (!cafeId) {
-      onChange(null);
-      return;
-    }
-
-    if (BUILT_IN_CAFE_IDS.has(cafeId)) {
-      onChange(cafeId);
-      return;
-    }
-
-    onChange(null);
-    window.history.replaceState(null, "", cafeHref(pathname, search, null));
-  }, [cafeId, onChange, pathname, search]);
-
-  return null;
-}
-
-function Signal({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
-  return (
-    <div className="signal">
-      <span className="signal__icon">{icon}</span>
-      <span>
-        <small>{label}</small>
-        <strong>{value}</strong>
-      </span>
-    </div>
-  );
-}
-
-function MarkerPin({
-  cafe,
-  index,
-  selected,
-  hovered,
-}: {
-  cafe: Cafe;
-  index: number;
-  selected: boolean;
-  hovered: boolean;
-}) {
-  return (
-    <span
-      className={`sketch-pin sketch-pin--${cafe.color} ${selected ? "is-selected" : ""} ${hovered ? "is-hovered" : ""}`}
-      style={{ "--pin-rotation": `${cafe.rotation}deg` } as React.CSSProperties}
-    >
-      {index + 1}
-    </span>
-  );
-}
-
-function ResultCard({
-  cafe,
-  index,
-  active,
-  onSelect,
-  onHover,
-}: {
-  cafe: Cafe;
-  index: number;
-  active: boolean;
-  onSelect: () => void;
-  onHover: (hovered: boolean) => void;
-}) {
-  return (
-    <article
-      className={`result-card rough-surface result-card--${cafe.color} ${active ? "is-active hachure-fill" : ""}`}
-      onMouseEnter={() => onHover(true)}
-      onMouseLeave={() => onHover(false)}
-    >
-      <button className="result-card__main" onClick={onSelect} type="button">
-        <CafeSketch cafe={cafe} compact />
-        <div className="result-card__copy">
-          <div className="result-card__title-row">
-            <span className="result-card__number">{index + 1}</span>
-            <div>
-              <h3>{cafe.name}</h3>
-              <p>{cafe.neighborhood} · {cafe.distance}</p>
-            </div>
-          </div>
-          <div className="result-card__signals">
-            <span><Wifi aria-hidden="true" /> {cafe.wifi}</span>
-            <span><PlugZap aria-hidden="true" /> {cafe.outlets}</span>
-            <span><Volume2 aria-hidden="true" /> {cafe.noise}</span>
-          </div>
-          <p className="result-card__tip">“{cafe.seatTip}”</p>
-          <div className="freshness">
-            <BadgeCheck aria-hidden="true" />
-            <span>checked {cafe.freshness} by {cafe.confirmations}</span>
-          </div>
-        </div>
-      </button>
-    </article>
-  );
-}
-
-function EmptyResults({ clearFilters }: { clearFilters: () => void }) {
-  return (
-    <div className="empty-results">
-      <span className="empty-results__doodle">?</span>
-      <h3>No cafés match that sketch.</h3>
-      <p>Try removing a filter or searching another neighborhood.</p>
-      <button className="text-button" onClick={clearFilters} type="button">
-        <X aria-hidden="true" /> Clear filters
-      </button>
-    </div>
-  );
-}
-
-function OwnerCallout({ onClaim }: { onClaim: () => void }) {
-  return (
-    <section className="owner-callout rough-surface">
-      <div>
-        <span className="eyebrow"><BadgeCheck aria-hidden="true" /> Café owner?</span>
-        <h3>Make your work details easy to trust.</h3>
-        <p>Claim a verified profile. It is disclosed and never affects community ranking.</p>
-      </div>
-      <button className="text-button" onClick={onClaim} type="button">
-        Partner with us →
-      </button>
-    </section>
-  );
-}
-
-function CafeDetail({
-  cafe,
-  confirmation,
-  onBack,
-  onConfirm,
-  onOpenOffer,
-  onShare,
-  onToast,
-}: {
-  cafe: Cafe;
-  confirmation?: SessionConfirmation;
-  onBack: () => void;
-  onConfirm: (fields: ConfirmationFieldId[]) => void;
-  onOpenOffer: (offer: MonetizationOffer) => void;
-  onShare: () => void;
-  onToast: (message: string) => void;
-}) {
-  const [confirmationOpen, setConfirmationOpen] = useState(false);
-  const [selectedFields, setSelectedFields] = useState<Set<ConfirmationFieldId>>(
-    () => new Set(confirmation?.fields ?? []),
-  );
-  const directionsUrl = `https://www.openstreetmap.org/directions?to=${cafe.latitude}%2C${cafe.longitude}`;
-  const confirmationPanelId = `confirmation-panel-${cafe.id}`;
-  const confirmationFields: { id: ConfirmationFieldId; value: string }[] = [
-    { id: "wifi", value: cafe.wifi },
-    { id: "outlets", value: cafe.outlets },
-    { id: "noise", value: cafe.noise },
-    { id: "laptopPolicy", value: cafe.laptopPolicy },
-  ];
-  const confirmationCount = cafe.confirmations + (confirmation ? 1 : 0);
-
-  const toggleConfirmationField = (field: ConfirmationFieldId) => {
-    setSelectedFields((current) => {
-      const next = new Set(current);
-      if (next.has(field)) next.delete(field);
-      else next.add(field);
-      return next;
-    });
-  };
-
-  const submitConfirmation = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const fields = confirmationFields
-      .map(({ id }) => id)
-      .filter((field) => selectedFields.has(field));
-    if (fields.length === 0) return;
-    onConfirm(fields);
-  };
-
-  return (
-    <div className="detail-panel">
-      <div className="detail-panel__toolbar">
-        <button className="text-button" onClick={onBack} type="button">
-          <ArrowLeft aria-hidden="true" /> Back to the map
-        </button>
-        <div>
-          <button
-            aria-label={`Share ${cafe.name}`}
-            className="icon-button"
-            onClick={onShare}
-            type="button"
-          >
-            <Share2 aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <CafeSketch cafe={cafe} />
-
-      <div className="detail-panel__title">
-        {cafe.submitted && <span className="new-badge">New community spot</span>}
-        <h2>{cafe.name}</h2>
-        <p>
-          <MapPin aria-hidden="true" /> {cafe.address} · {cafe.distance}
-        </p>
-        <div className={cafe.isOpen ? "open-state" : "open-state is-closed"}>
-          <span /> {cafe.isOpen ? `Open · until ${cafe.closesAt}` : `Closed · ${cafe.closesAt}`}
-        </div>
-        {cafe.partner && (
-          <div className="partner-status">
-            <BadgeCheck aria-hidden="true" />
-            <span>Owner-verified work details · updated {cafe.partner.detailsUpdated}</span>
-          </div>
-        )}
-      </div>
-
-      <div className={cafe.partner?.workdayPass ? "detail-actions detail-actions--with-pass" : "detail-actions"}>
-        {cafe.partner?.workdayPass && (
-          <button className="sketch-button sketch-button--pass" onClick={() => onOpenOffer("workday-pass")} type="button">
-            <Coffee aria-hidden="true" /> Workday pass · {cafe.partner.workdayPass.price}
-          </button>
-        )}
-        <a className="sketch-button sketch-button--primary hachure-fill" href={directionsUrl} rel="noreferrer" target="_blank">
-          <Navigation aria-hidden="true" /> Directions
-        </a>
-        <button
-          aria-controls={confirmationPanelId}
-          aria-expanded={confirmationOpen}
-          className={confirmationOpen ? "sketch-button confirmation-trigger is-active" : "sketch-button confirmation-trigger"}
-          onClick={() => setConfirmationOpen((open) => !open)}
-          type="button"
-        >
-          <Check aria-hidden="true" /> {confirmation ? "Checked this visit" : "Still accurate"}
-        </button>
-      </div>
-
-      {confirmationOpen && (
-        <section
-          aria-labelledby={`${confirmationPanelId}-title`}
-          className="confirmation-panel rough-surface"
-          id={confirmationPanelId}
-        >
-          <div className="confirmation-panel__heading">
-            <span aria-hidden="true" className="confirmation-panel__doodle">
-              <Check />
-            </span>
-            <div>
-              <span className="eyebrow">Community check-in</span>
-              <h3 id={`${confirmationPanelId}-title`}>What did you verify?</h3>
-              <p>Check only the facts you saw during this visit.</p>
-            </div>
-          </div>
-
-          <form onSubmit={submitConfirmation}>
-            <fieldset>
-              <legend className="sr-only">Facts you verified at {cafe.name}</legend>
-              <div className="confirmation-facts">
-                {confirmationFields.map((field) => {
-                  const checked = selectedFields.has(field.id);
-                  return (
-                    <label
-                      className={checked ? "confirmation-fact is-selected" : "confirmation-fact"}
-                      key={field.id}
-                    >
-                      <input
-                        checked={checked}
-                        onChange={() => toggleConfirmationField(field.id)}
-                        type="checkbox"
-                      />
-                      <span aria-hidden="true" className="confirmation-fact__check">
-                        <Check />
-                      </span>
-                      <span className="confirmation-fact__copy">
-                        <strong>{CONFIRMATION_LABELS[field.id]}</strong>
-                        <span>{field.value}</span>
-                      </span>
-                      <small>community fact</small>
-                    </label>
-                  );
-                })}
-              </div>
-            </fieldset>
-
-            <div className="confirmation-panel__submit-row">
-              <p>{selectedFields.size === 0 ? "Choose at least one fact." : `${selectedFields.size} fact${selectedFields.size === 1 ? "" : "s"} ready to confirm.`}</p>
-              <button
-                className="sketch-button sketch-button--primary hachure-fill"
-                disabled={selectedFields.size === 0}
-                type="submit"
-              >
-                <Check aria-hidden="true" /> {confirmation ? "Update my check" : "Confirm selected"}
-              </button>
-            </div>
-          </form>
-
-          {confirmation && (
-            <div aria-live="polite" className="confirmation-panel__feedback" role="status">
-              <BadgeCheck aria-hidden="true" />
-              <p>
-                <strong>Thanks — {confirmation.fields.length} fact{confirmation.fields.length === 1 ? " is" : "s are"} fresh as of just now.</strong>
-                {" "}The café now shows {confirmationCount} community confirmation{confirmationCount === 1 ? "" : "s"} in this session.
-              </p>
-            </div>
-          )}
-
-          <div className="confirmation-panel__disclosure">
-            <Info aria-hidden="true" />
-            <p>
-              <strong>Just this browser session.</strong> Nothing is sent or made public, and refreshing clears your check. Community checks update freshness only—not ranking. Owner-provided facts remain separate and labeled.
-            </p>
-          </div>
-        </section>
-      )}
-
-      <section className="detail-section">
-        <div className="section-heading">
-          <h3>Work setup</h3>
-          <span>community notes</span>
-        </div>
-        <div className="signal-grid">
-          <Signal icon={<Wifi aria-hidden="true" />} label="Wi-Fi" value={cafe.wifi} />
-          <Signal icon={<PlugZap aria-hidden="true" />} label="Outlets" value={cafe.outlets} />
-          <Signal icon={<Volume2 aria-hidden="true" />} label="Noise" value={cafe.noise} />
-          <Signal icon={<Phone aria-hidden="true" />} label="Calls" value={cafe.calls} />
-        </div>
-        <blockquote className="seat-tip hachure-fill">
-          <span>best seat →</span>
-          “{cafe.seatTip}”
-        </blockquote>
-      </section>
-
-      <section className="detail-section detail-facts">
-        <h3>Good to know</h3>
-        <dl>
-          <div><dt><Clock3 aria-hidden="true" /> Laptop policy</dt><dd>{cafe.laptopPolicy}</dd></div>
-          <div><dt><Coffee aria-hidden="true" /> Spend</dt><dd>{cafe.price}</dd></div>
-          <div><dt><Trees aria-hidden="true" /> Outdoor seats</dt><dd>{cafe.outdoor ? "Yes" : "No"}</dd></div>
-          <div><dt><UserRound aria-hidden="true" /> Accessible</dt><dd>{cafe.accessible ? "Yes" : "Not fully"}</dd></div>
-        </dl>
-      </section>
-
-      <section className="verification-card rough-surface">
-        <BadgeCheck aria-hidden="true" />
-        <div>
-          <h3>{confirmation ? "Checked by you just now" : "Freshly checked"}</h3>
-          <p>
-            {confirmation ? `${confirmationCount} community confirmations` : `Confirmed by ${confirmationCount} people`} · last community check {confirmation ? "just now" : cafe.freshness}
-          </p>
-          {confirmation && (
-            <p className="verification-card__fields">
-              You verified {confirmation.fields.map((field) => CONFIRMATION_LABELS[field]).join(", ")}.
-            </p>
-          )}
-          <button onClick={() => onToast("Edit suggestion opened for community review.")} type="button">Suggest an edit →</button>
-        </div>
-      </section>
-
-      <div className="detail-links">
-        <button onClick={() => onToast("Photo uploads are queued for V1.1.")} type="button"><Camera aria-hidden="true" /> Add workspace photo</button>
-        <button onClick={() => onToast("Thanks — a moderator will take a look.")} type="button"><Flag aria-hidden="true" /> Report an issue</button>
-      </div>
-
-      <section className="detail-owner-cta">
-        <div>
-          <span className="eyebrow"><BadgeCheck aria-hidden="true" /> Café owner?</span>
-          <h3>Keep your work profile current.</h3>
-          <p>Verified partners are disclosed; they never get a ranking boost.</p>
-        </div>
-        <button className="text-button" onClick={() => onOpenOffer("partner")} type="button">Explore partner beta →</button>
-      </section>
-    </div>
-  );
-}
+const cafeIdFrom = (pathname: string) => /^\/cafe\/([^/]+)/.exec(pathname)?.[1] ?? null;
 
 export function CafeExplorer() {
-  const pathname = usePathname();
-  const [query, setQuery] = useState("");
-  const [filters, setFilters] = useState<Set<FilterId>>(new Set(["open"]));
-  const [activeWorkMode, setActiveWorkMode] = useState<WorkModeId | null>(null);
-  const [sortId, setSortId] = useState<CafeSortId>("recommended");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [communityCafes, setCommunityCafes] = useState<Cafe[]>([]);
-  const [addOpen, setAddOpen] = useState(false);
-  const [monetizationOffer, setMonetizationOffer] = useState<MonetizationOffer | null>(null);
-  const [sessionConfirmations, setSessionConfirmations] = useState<Record<string, SessionConfirmation>>({});
-  const [mapMoved, setMapMoved] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const selectedId = cafeIdFrom(usePathname());
+  const router = useRouter();
+  const now = useNow();
 
-  const syncSelectedCafe = useCallback((cafeId: string | null) => {
-    setSelectedId(cafeId);
+  const [community, setCommunity] = useState(NO_COMMUNITY);
+  const [mine, setMine] = useState<Cafe[]>([]);
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState<ReadonlySet<FilterId>>(new Set());
+  const [hood, setHood] = useState(EVERYWHERE);
+  const [sort, setSort] = useState("work");
+  const [shown, setShown] = useState(PAGE);
+  const [bounds, setBounds] = useState<Bounds | null>(null);
+  const [pending, setPending] = useState<Bounds | null>(null);
+  const [area, setArea] = useState<Bounds | null>(null);
+  const [here, setHere] = useState<{ lng: number; lat: number } | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [sheet, setSheet] = useState(1);
+
+  const rootRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ y: number; height: number; moved: boolean } | null>(null);
+
+  useEffect(() => {
+    // The map works without this; it only adds what visitors contributed.
+    fetch("/api/community")
+      .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
+      .then(setCommunity)
+      .catch((error) => console.warn("Community data unavailable", error));
   }, []);
 
   useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3200);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
+    // Links from the first version of the site looked like /?cafe=osm-node-123-name.
+    const legacy = /^osm-(node|way|relation)-(\d+)/.exec(new URLSearchParams(window.location.search).get("cafe") ?? "");
+    const cafe = legacy && CAFES.find(({ osm }) => osm === `${legacy[1]}/${legacy[2]}`);
+    if (cafe) router.replace(`/cafe/${cafe.id}`);
+  }, [router]);
 
-  const allCafes = useMemo(() => [...communityCafes, ...CAFES], [communityCafes]);
+  const cafes = useMemo(() => {
+    const closed = new Set(community.closed);
+    const approved = new Set(community.cafes.map(({ id }) => id));
+    return [...mine.filter(({ id }) => !approved.has(id)), ...community.cafes, ...CAFES]
+      .filter(({ id }) => !closed.has(id))
+      .map((cafe) => {
+        const check = community.checks[cafe.id];
+        if (!check) return cafe;
+        // What visitors report beats older published notes.
+        const answers = Object.fromEntries(QUESTIONS.flatMap((question) => (check[question] ? [[question, check[question]]] : [])));
+        return { ...cafe, ...answers };
+      });
+  }, [community, mine]);
 
-  const visibleCafes = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase();
-    const matchingCafes = allCafes.filter((cafe) => {
-      const matchesQuery =
-        normalizedQuery.length === 0 ||
-        cafe.name.toLocaleLowerCase().includes(normalizedQuery) ||
-        cafe.neighborhood.toLocaleLowerCase().includes(normalizedQuery);
-      return matchesQuery && cafeMatchesFilters(cafe, filters);
+  const hoods = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const cafe of cafes) counts.set(cafe.hood, (counts.get(cafe.hood) ?? 0) + 1);
+    return [...counts].sort(([a], [b]) => a.localeCompare(b));
+  }, [cafes]);
+
+  const origin = here ?? CENTER;
+  const visible = useMemo(() => {
+    const term = fold(query.trim());
+    const found = cafes.filter(
+      (cafe) =>
+        (hood === EVERYWHERE || cafe.hood === hood) &&
+        (!term || fold(`${cafe.name} ${cafe.hood} ${cafe.address}`).includes(term)) &&
+        (!bounds || (cafe.lng > bounds.west && cafe.lng < bounds.east && cafe.lat > bounds.south && cafe.lat < bounds.north)) &&
+        [...filters].every((filter) => matches(cafe, filter, now)),
+    );
+    const rank = (cafe: Cafe) =>
+      sort === "near" ? 0 : sort === "late" ? -closesToday(cafe.week, now) : -workScore(cafe, community.checks[cafe.id]?.count);
+    return found
+      .map((cafe) => ({ cafe, rank: rank(cafe), distance: miles(origin, cafe) }))
+      .sort((a, b) => a.rank - b.rank || a.distance - b.distance);
+  }, [cafes, bounds, community, filters, hood, now, origin, query, sort]);
+  const visibleCafes = useMemo(() => visible.map(({ cafe }) => cafe), [visible]);
+
+  const selected = cafes.find(({ id }) => id === selectedId) ?? null;
+  const hovered = (hoveredId && cafes.find(({ id }) => id === hoveredId)) || null;
+  const filtering = filters.size > 0 || query.trim() !== "" || bounds !== null || hood !== EVERYWHERE;
+
+  /** Any change to what's listed starts again from the top. */
+  const refine = (change: () => void) => {
+    change();
+    setShown(PAGE);
+    listRef.current?.scrollTo({ top: 0 });
+  };
+
+  useEffect(() => {
+    const target = moreRef.current;
+    if (!target) return;
+    const observer = new IntersectionObserver(([entry]) => entry.isIntersecting && setShown((count) => count + PAGE), {
+      root: listRef.current,
+      rootMargin: "600px",
     });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [shown, visible.length]);
 
-    return sortCafes(matchingCafes, sortId);
-  }, [allCafes, filters, query, sortId]);
-
-  const sortExplanation = CAFE_SORT_OPTIONS.find(
-    (option) => option.id === sortId,
-  )?.explanation;
-
-  const selectedCafe = allCafes.find((cafe) => cafe.id === selectedId) ?? null;
-
-  const updateCafeUrl = useCallback((cafeId: string | null, replace = false) => {
-    const href = cafeHref(pathname, window.location.search, cafeId);
-    if (replace) window.history.replaceState(null, "", href);
-    else window.history.pushState(null, "", href);
-  }, [pathname]);
-
-  const selectCafe = useCallback((cafe: Cafe) => {
-    setSelectedId(cafe.id);
-
-    if (BUILT_IN_CAFE_IDS.has(cafe.id)) updateCafeUrl(cafe.id);
-    else updateCafeUrl(null, true);
-  }, [updateCafeUrl]);
+  const selectCafe = useCallback((id: string) => {
+    setHoveredId(null);
+    setSheet(1); // Leaves room to see the pin on a phone.
+    window.history.pushState(null, "", `/cafe/${id}`);
+  }, []);
 
   const closeCafe = useCallback(() => {
-    setSelectedId(null);
-    updateCafeUrl(null, true);
-  }, [updateCafeUrl]);
+    if (!selectedId) return;
+    window.history.pushState(null, "", "/");
+    requestAnimationFrame(() => document.getElementById(`card-${selectedId}`)?.focus({ preventScroll: true }));
+  }, [selectedId]);
 
-  const shareCafe = useCallback(async (cafe: Cafe) => {
-    if (!BUILT_IN_CAFE_IDS.has(cafe.id)) {
-      setToast("New community spots stay in this session and can’t be shared yet.");
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return;
+      const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
+      if (((event.metaKey || event.ctrlKey) && event.key === "k") || (event.key === "/" && !typing)) {
+        event.preventDefault();
+        closeCafe();
+        // Wait for the list to stop being inert.
+        requestAnimationFrame(() => requestAnimationFrame(() => searchRef.current?.focus()));
+      }
+      if (event.key === "Escape" && !typing) closeCafe();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeCafe]);
+
+  const shareCafe = async (cafe: Cafe) => {
+    const url = `${window.location.origin}/cafe/${cafe.id}`;
+    if (navigator.share && window.matchMedia("(pointer: coarse)").matches) {
+      await navigator.share({ title: cafe.name, url }).catch(() => {}); // Closing the share sheet rejects.
       return;
     }
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Link copied");
+    } catch {
+      toast.error("Couldn’t copy the link. You can copy it from the address bar.");
+    }
+  };
 
-    const shareUrl = new URL(pathname, window.location.origin);
-    shareUrl.searchParams.set(CAFE_QUERY_PARAM, cafe.id);
-
-    const copied = await copyToClipboard(shareUrl.toString());
-    setToast(copied ? "Share link copied to your clipboard." : "Couldn’t copy the link. Copy it from your address bar.");
-  }, [pathname]);
-
-  const toggleFilter = (filter: FilterId) => {
-    setActiveWorkMode(null);
-    setFilters((current) => {
-      const next = new Set(current);
-      if (next.has(filter)) next.delete(filter);
-      else next.add(filter);
-      return next;
+  const clearAll = () =>
+    refine(() => {
+      setQuery("");
+      setFilters(new Set());
+      setBounds(null);
+      setHood(EVERYWHERE);
     });
-  };
 
-  const selectWorkMode = (mode: WorkMode) => {
-    setActiveWorkMode(mode.id);
-    setFilters(new Set(mode.filters));
-  };
+  const chooseHood = (name: string) =>
+    refine(() => {
+      setHood(name);
+      setBounds(null);
+      setPending(null);
+      const members = cafes.filter((cafe) => cafe.hood === name);
+      if (!members.length) return;
+      const lngs = members.map(({ lng }) => lng);
+      const lats = members.map(({ lat }) => lat);
+      setArea({ west: Math.min(...lngs), east: Math.max(...lngs), south: Math.min(...lats), north: Math.max(...lats) });
+    });
 
-  const showAllCafes = () => {
-    setActiveWorkMode(null);
-    setFilters(new Set());
-  };
-
-  const clearDiscovery = () => {
-    showAllCafes();
-    setQuery("");
-  };
-
-  const publishCafe = (cafe: Cafe) => {
-    setCommunityCafes((current) => [cafe, ...current]);
-    selectCafe(cafe);
-    setAddOpen(false);
-    setToast(`${cafe.name} is now on the community map!`);
+  const setSheetHeight = (height: string) => rootRef.current?.style.setProperty("--sheet", height);
+  const dragSheet = {
+    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
+      event.currentTarget.setPointerCapture(event.pointerId);
+      dragRef.current = { y: event.clientY, height: (SHEET_STOPS[sheet] / 100) * window.innerHeight, moved: false };
+    },
+    onPointerMove: (event: React.PointerEvent<HTMLButtonElement>) => {
+      const drag = dragRef.current;
+      if (!drag || !rootRef.current) return;
+      const delta = drag.y - event.clientY;
+      drag.moved ||= Math.abs(delta) > 4;
+      if (!drag.moved) return;
+      rootRef.current.dataset.dragging = "true";
+      setSheetHeight(`${drag.height + delta}px`);
+    },
+    onPointerUp: (event: React.PointerEvent<HTMLButtonElement>) => {
+      const drag = dragRef.current;
+      if (!drag?.moved || !rootRef.current) return;
+      const share = ((drag.height + drag.y - event.clientY) / window.innerHeight) * 100;
+      const nearest = SHEET_STOPS.reduce((best, stop, index) => (Math.abs(stop - share) < Math.abs(SHEET_STOPS[best] - share) ? index : best), 0);
+      delete rootRef.current.dataset.dragging;
+      setSheetHeight(`${SHEET_STOPS[nearest]}dvh`);
+      setSheet(nearest);
+    },
+    onPointerCancel: () => {
+      dragRef.current = null;
+      delete rootRef.current?.dataset.dragging;
+      setSheetHeight(`${SHEET_STOPS[sheet]}dvh`);
+    },
+    onClick: () => {
+      const dragged = dragRef.current?.moved;
+      dragRef.current = null;
+      if (!dragged) setSheet((sheet + 1) % SHEET_STOPS.length);
+    },
   };
 
   return (
-    <main className="app-shell">
-      <Suspense fallback={null}>
-        <CafeQuerySync onChange={syncSelectedCafe} />
-      </Suspense>
+    <main
+      className="group/app relative h-dvh overflow-hidden"
+      data-sheet={sheet}
+      ref={rootRef}
+      style={{ "--sheet": `${SHEET_STOPS[sheet]}dvh` } as React.CSSProperties}
+    >
+      <section aria-label="Map of cafés" className="absolute inset-0">
+        <CafeMap
+          area={area}
+          cafes={visibleCafes}
+          hovered={hovered}
+          now={now}
+          onHover={setHoveredId}
+          onLocate={(point) => {
+            setHere(point);
+            setSort("near");
+          }}
+          onSelect={selectCafe}
+          onUserMove={setPending}
+          selected={selected}
+        />
+      </section>
 
-      <header className="topbar rough-surface">
-        <button aria-label="workina.cafe home" className="wordmark" onClick={closeCafe} type="button">
-          <span className="wordmark__mark"><Coffee aria-hidden="true" /></span>
-          <span>work<span>ina.cafe</span></span>
-        </button>
-
-        <label className="global-search rough-input">
-          <Search aria-hidden="true" />
-          <input
-            aria-label="Search cafés and neighborhoods"
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search a café or neighborhood"
-            value={query}
-          />
-          {query && (
-            <button aria-label="Clear search" onClick={() => setQuery("")} type="button">
-              <X aria-hidden="true" />
-            </button>
-          )}
-          <kbd>⌘ K</kbd>
-        </label>
-
-        <nav className="topbar__actions" aria-label="Café actions">
-          <button className="sketch-button sketch-button--primary hachure-fill" onClick={() => setAddOpen(true)} type="button">
-            <Plus aria-hidden="true" /> Add a café
-          </button>
-        </nav>
-      </header>
-
-      <div className="explorer-layout">
-        <aside className="results-panel rough-surface">
-          {selectedCafe ? (
-            <CafeDetail
-              cafe={selectedCafe}
-              confirmation={sessionConfirmations[selectedCafe.id]}
-              key={selectedCafe.id}
-              onConfirm={(fields) => {
-                setSessionConfirmations((current) => ({
-                  ...current,
-                  [selectedCafe.id]: { fields },
-                }));
-              }}
-              onBack={closeCafe}
-              onOpenOffer={setMonetizationOffer}
-              onShare={() => shareCafe(selectedCafe)}
-              onToast={setToast}
-            />
-          ) : (
-            <>
-              <div className="results-panel__header">
-                <div>
-                  <span className="eyebrow"><Sparkles aria-hidden="true" /> Community checked</span>
-                  <h1>Find your next desk away from home.</h1>
-                  <p>{visibleCafes.length} café{visibleCafes.length === 1 ? "" : "s"} around San Francisco</p>
-                </div>
-                <button aria-label="Show filter options" className="icon-button filter-button" type="button">
-                  <SlidersHorizontal aria-hidden="true" />
-                </button>
-              </div>
-
-              <section aria-labelledby="work-mode-heading" className="work-mode-chooser">
-                <div className="work-mode-chooser__heading">
-                  <h2 id="work-mode-heading">What are you working on?</h2>
-                  <button
-                    aria-pressed={activeWorkMode === null && filters.size === 0}
-                    className={activeWorkMode === null && filters.size === 0 ? "work-mode-reset is-active" : "work-mode-reset"}
-                    onClick={showAllCafes}
-                    type="button"
-                  >
-                    Show all
-                  </button>
-                </div>
-                <div aria-label="Work modes" className="work-mode-grid" role="group">
-                  {WORK_MODES.map((mode) => {
-                    const Icon = mode.icon;
-                    const active = activeWorkMode === mode.id;
-
-                    return (
-                      <button
-                        aria-pressed={active}
-                        className={active ? "work-mode-card is-active" : "work-mode-card"}
-                        key={mode.id}
-                        onClick={() => selectWorkMode(mode)}
-                        type="button"
-                      >
-                        <span className="work-mode-card__icon"><Icon aria-hidden="true" /></span>
-                        <span className="work-mode-card__copy">
-                          <strong>{mode.label}</strong>
-                          <small>{mode.description}</small>
-                        </span>
-                        {active && <Check aria-hidden="true" className="work-mode-card__check" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <div className="filter-row" aria-label="Café filters">
-                {FILTERS.map((filter) => (
-                  <button
-                    aria-pressed={filters.has(filter.id)}
-                    className={filters.has(filter.id) ? "filter-chip is-active hachure-fill" : "filter-chip"}
-                    key={filter.id}
-                    onClick={() => toggleFilter(filter.id)}
-                    type="button"
-                  >
-                    {filters.has(filter.id) && <Check aria-hidden="true" />}
-                    {filter.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="results-sort">
-                <span className="results-sort__context"><MapPin aria-hidden="true" /> Near the Mission</span>
-                <label className="results-sort__control">
-                  <span className="sr-only">Sort cafés</span>
-                  <select
-                    aria-describedby="sort-explanation"
-                    onChange={(event) => setSortId(event.target.value as CafeSortId)}
-                    value={sortId}
-                  >
-                    {CAFE_SORT_OPTIONS.map((option) => (
-                      <option key={option.id} value={option.id}>{option.label}</option>
-                    ))}
-                  </select>
-                  <ChevronDown aria-hidden="true" />
-                </label>
-                <p aria-live="polite" id="sort-explanation">{sortExplanation}</p>
-              </div>
-
-              <div className="results-list">
-                {visibleCafes.map((cafe, index) => (
-                  <ResultCard
-                    active={hoveredId === cafe.id}
-                    cafe={cafe}
-                    index={index}
-                    key={cafe.id}
-                    onHover={(hovered) => setHoveredId(hovered ? cafe.id : null)}
-                    onSelect={() => selectCafe(cafe)}
-                  />
-                ))}
-                {visibleCafes.length === 0 && (
-                  <EmptyResults clearFilters={clearDiscovery} />
-                )}
-                {visibleCafes.length > 0 && <OwnerCallout onClaim={() => setMonetizationOffer("partner")} />}
-              </div>
-            </>
-          )}
-        </aside>
-
-        <section aria-label="Map of community cafés" className="map-panel">
-          <Map
-            center={MAP_CENTER}
-            className="community-map"
-            maxZoom={17}
-            minZoom={11}
-            onViewportChange={() => setMapMoved(true)}
-            styles={MAP_STYLES}
-            theme="light"
-            zoom={13.2}
-          >
-            {visibleCafes.map((cafe, index) => (
-              <MapMarker
-                key={cafe.id}
-                latitude={cafe.latitude}
-                longitude={cafe.longitude}
-                onClick={() => selectCafe(cafe)}
-                onMouseEnter={() => setHoveredId(cafe.id)}
-                onMouseLeave={() => setHoveredId(null)}
-              >
-                <MarkerContent>
-                  <MarkerPin
-                    cafe={cafe}
-                    hovered={hoveredId === cafe.id}
-                    index={index}
-                    selected={selectedId === cafe.id}
-                  />
-                </MarkerContent>
-                <MarkerTooltip className="marker-tooltip rough-surface">
-                  {cafe.name} · {cafe.wifi} Wi-Fi
-                </MarkerTooltip>
-              </MapMarker>
-            ))}
-
-            {selectedCafe && visibleCafes.some((cafe) => cafe.id === selectedCafe.id) && (
-              <MapPopup
-                anchor="bottom"
-                className="cafe-popup rough-surface"
-                closeButton
-                latitude={selectedCafe.latitude}
-                longitude={selectedCafe.longitude}
-                onClose={closeCafe}
-                offset={38}
-              >
-                <span className="eyebrow">{selectedCafe.isOpen ? "open now" : "closed"}</span>
-                <strong>{selectedCafe.name}</strong>
-                <p>{selectedCafe.wifi} Wi-Fi · {selectedCafe.outlets} outlets</p>
-                <button onClick={() => selectCafe(selectedCafe)} type="button">View details →</button>
-              </MapPopup>
-            )}
-
-            <MapControls
-              className="sketch-map-controls"
-              onLocate={() => setToast("Map centered on your location.")}
-              showCompass
-              showLocate
-              showZoom
-            />
-          </Map>
-
-          <div className="map-caption rough-surface">
-            <Users aria-hidden="true" />
-            <span><strong>Community map</strong> · conditions change, check the date</span>
-          </div>
-
-          {mapMoved && (
-            <button className="search-area-button rough-surface" onClick={() => { setMapMoved(false); setToast("Showing the freshest notes in this area."); }} type="button">
-              <Search aria-hidden="true" /> Search this area
-            </button>
-          )}
-
-          <button className="mobile-add-button sketch-button sketch-button--primary hachure-fill" onClick={() => setAddOpen(true)} type="button">
-            <Plus aria-hidden="true" /> Add
-          </button>
-
-          <button className="mobile-locate-button icon-button" onClick={() => setToast("Use the locate control on the map to center your position.")} type="button">
-            <LocateFixed aria-hidden="true" />
-            <span className="sr-only">Find my location</span>
-          </button>
-        </section>
+      <div className="absolute top-3 right-3 z-10 flex gap-2">
+        <ThemeToggle className="size-11 rounded-full border-0 bg-card shadow-md dark:bg-card" />
+        <Button className="h-11 rounded-full px-5 font-semibold shadow-md" onClick={() => setAddOpen(true)}>
+          <Plus /> Add a café
+        </Button>
       </div>
 
-      {addOpen && (
-        <AddCafeDialog onClose={() => setAddOpen(false)} onPublish={publishCafe} />
-      )}
-      <MonetizationDialog
-        cafe={selectedCafe ?? CAFES[0]}
-        key={monetizationOffer ?? "closed"}
-        offer={monetizationOffer}
-        onClose={() => setMonetizationOffer(null)}
-        onComplete={(message) => {
-          setMonetizationOffer(null);
-          setToast(message);
-        }}
-      />
-
-      {toast && (
-        <div aria-live="polite" className="toast rough-surface" role="status">
-          <Check aria-hidden="true" /> {toast}
+      {pending && !selected && (
+        <div className="pointer-events-none absolute inset-x-0 top-16 z-10 flex justify-center md:top-3 md:left-[464px]">
+          <Button
+            className="pointer-events-auto h-11 animate-in rounded-full border-0 bg-card px-5 font-semibold shadow-md fade-in-0 slide-in-from-top-2 dark:bg-card"
+            onClick={() =>
+              refine(() => {
+                setBounds(pending);
+                setPending(null);
+                setHood(EVERYWHERE);
+              })
+            }
+            variant="outline"
+          >
+            <Search /> Search this area
+          </Button>
         </div>
       )}
 
-      <a className="source-link" href="https://mapcn.dev" rel="noreferrer" target="_blank">
-        Map built with mapcn <ExternalLink aria-hidden="true" />
-      </a>
+      <aside
+        aria-label="Cafés"
+        className="absolute inset-x-0 bottom-0 z-20 flex h-(--sheet) flex-col overflow-hidden rounded-t-3xl bg-card shadow-[0_-6px_28px_rgb(80_45_20/0.18)] transition-[height] duration-300 ease-out group-data-dragging/app:transition-none md:inset-x-auto md:top-3 md:bottom-3 md:left-3 md:h-auto md:w-[440px] md:rounded-3xl md:shadow-[0_10px_40px_rgb(80_45_20/0.2)]"
+      >
+        <button
+          aria-label="Resize the café list"
+          className="grid h-6 w-full shrink-0 touch-none place-items-center outline-none focus-visible:bg-accent md:hidden"
+          type="button"
+          {...dragSheet}
+        >
+          <span className="h-1 w-10 rounded-full bg-input" />
+        </button>
+
+        <div className="relative min-h-0 flex-1">
+          <div className="absolute inset-0 overflow-y-auto overscroll-contain" inert={selected !== null} ref={listRef}>
+            <header className="px-5 pt-1 md:pt-5">
+              <div className="flex items-center gap-2.5">
+                <Storefront cafe={{ id: "workina", name: "", work: true }} className="w-11" open />
+                <span className="font-heading text-[22px] leading-none">workina.cafe</span>
+              </div>
+              <h1 className="mt-4 text-[17px] leading-snug text-muted-foreground max-md:sr-only">
+                {cafes.length.toLocaleString("en-US")} San Francisco cafés, and what they’re like to work from.
+              </h1>
+
+              <div className="relative mt-3 md:mt-4">
+                <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-4 size-[18px] -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  aria-label="Search cafés"
+                  className="h-12 rounded-full bg-background pr-12 pl-11 md:text-base"
+                  onChange={(event) => refine(() => setQuery(event.target.value))}
+                  placeholder="Name, street or neighborhood"
+                  ref={searchRef}
+                  value={query}
+                />
+                {query && (
+                  <Button aria-label="Clear search" className="absolute top-1.5 right-1.5 size-9 rounded-full" onClick={() => refine(() => setQuery(""))} size="icon" variant="ghost">
+                    <X />
+                  </Button>
+                )}
+              </div>
+            </header>
+
+            <div className="sticky top-0 z-10 bg-card pt-3">
+              <div aria-label="Filters" className="no-scrollbar flex gap-1.5 overflow-x-auto px-5 pb-1 md:flex-wrap" role="group">
+                {FILTERS.map(({ id, label }) => (
+                  <Toggle
+                    className="h-9 shrink-0 rounded-full border-transparent bg-secondary px-3.5 text-sm font-medium text-secondary-foreground hover:bg-secondary hover:text-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+                    key={id}
+                    onPressedChange={(pressed) =>
+                      refine(() => {
+                        const next = new Set(filters);
+                        if (pressed) next.add(id);
+                        else next.delete(id);
+                        setFilters(next);
+                      })
+                    }
+                    pressed={filters.has(id)}
+                    variant="outline"
+                  >
+                    {label}
+                  </Toggle>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-1 border-b px-5 py-1.5">
+                <p aria-live="polite" className="text-sm font-semibold whitespace-nowrap">
+                  {visible.length.toLocaleString("en-US")} {visible.length === 1 ? "café" : "cafés"}
+                  {filtering && (
+                    <button className="ml-2.5 font-medium text-primary underline-offset-4 hover:underline" onClick={clearAll} type="button">
+                      Clear
+                    </button>
+                  )}
+                </p>
+                <div className="-mr-2 flex min-w-0">
+                  <Select
+                    items={[{ value: EVERYWHERE, label: "Anywhere" }, ...hoods.map(([name]) => ({ value: name, label: name }))]}
+                    onValueChange={(value) => value && chooseHood(value)}
+                    value={hood}
+                  >
+                    <SelectTrigger aria-label="Neighborhood" className="max-w-36 border-transparent bg-transparent dark:bg-transparent">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end" alignItemWithTrigger={false} className="max-h-80 w-60">
+                      <SelectItem className="py-2" value={EVERYWHERE}>
+                        {EVERYWHERE}
+                      </SelectItem>
+                      {hoods.map(([name, count]) => (
+                        <SelectItem className="py-2" key={name} value={name}>
+                          {name} <span className="text-muted-foreground tabular-nums">{count}</span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Select items={SORTS} onValueChange={(value) => value && refine(() => setSort(value))} value={sort}>
+                    <SelectTrigger aria-label="Sort" className="border-transparent bg-transparent dark:bg-transparent">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end" alignItemWithTrigger={false}>
+                      {SORTS.map(({ value, label }) => (
+                        <SelectItem className="py-2" key={value} value={value}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </div>
+
+            {visible.length > 0 ? (
+              <ul className="grid gap-0.5 p-2.5">
+                {visible.slice(0, shown).map(({ cafe, distance }) => (
+                  <CafeCard
+                    active={hoveredId === cafe.id}
+                    cafe={cafe}
+                    distance={`${distance.toFixed(1)} mi`}
+                    key={cafe.id}
+                    now={now}
+                    onHover={setHoveredId}
+                    onSelect={selectCafe}
+                  />
+                ))}
+              </ul>
+            ) : (
+              <div className="px-8 py-12 text-center">
+                <Storefront cafe={{ id: "empty", name: "" }} className="mx-auto w-40" open={false} />
+                <h2 className="mt-4 font-heading text-xl">Nothing matches that</h2>
+                <p className="mt-1 text-muted-foreground">Try fewer filters, or add a café you know.</p>
+                <div className="mt-5 flex justify-center gap-2">
+                  <Button className="h-11 px-4" onClick={clearAll} variant="secondary">
+                    Clear filters
+                  </Button>
+                  <Button className="h-11 px-4" onClick={() => setAddOpen(true)}>
+                    Add a café
+                  </Button>
+                </div>
+              </div>
+            )}
+            {shown < visible.length && <div className="h-10" ref={moreRef} />}
+
+            <footer className="px-5 pt-2 pb-6 text-[13px] leading-relaxed text-muted-foreground">
+              <p className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="size-3 rounded-full bg-[#b5432a]" /> Recommended for work
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="size-2.5 rounded-full bg-[#7c4a33] dark:bg-[#e3bd97]" /> Café
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="size-2.5 rounded-full bg-[#c9ae97] dark:bg-[#7d6455]" /> Closed right now
+                </span>
+              </p>
+              {filters.size > 0 && <p>Filters only show cafés where we know the answer.</p>}
+              <p>
+                Distances are from {here ? "you" : "the middle of the city"}. Café data from{" "}
+                <a className="underline underline-offset-2" href="https://www.openstreetmap.org/copyright">
+                  OpenStreetMap
+                </a>
+                ,{" "}
+                <a className="underline underline-offset-2" href="https://data.sf.gov">
+                  DataSF
+                </a>{" "}
+                and{" "}
+                <a className="underline underline-offset-2" href="https://docs.overturemaps.org/attribution/">
+                  Overture Maps
+                </a>
+                .
+              </p>
+            </footer>
+          </div>
+
+          {selected && (
+            <div className="absolute inset-0 z-20 animate-in duration-200 ease-out fade-in-0 slide-in-from-right-4" key={selected.id}>
+              <CafeDetail
+                cafe={selected}
+                checks={community.checks[selected.id]}
+                now={now}
+                onBack={closeCafe}
+                onCommunity={setCommunity}
+                onShare={() => shareCafe(selected)}
+              />
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <AddCafeDialog
+        cafes={cafes}
+        onAdded={(cafe) => {
+          setMine((current) => [cafe, ...current]);
+          setAddOpen(false);
+          selectCafe(cafe.id);
+        }}
+        onOpenChange={setAddOpen}
+        onView={(id) => {
+          setAddOpen(false);
+          selectCafe(id);
+        }}
+        open={addOpen}
+      />
     </main>
   );
 }
